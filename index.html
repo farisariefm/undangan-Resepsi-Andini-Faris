@@ -508,7 +508,7 @@
 
             <div id="wishes-list" class="space-y-3 max-h-80 overflow-y-auto pr-1">
               <p id="empty-wishes-placeholder" class="text-center text-xs sm:text-sm text-charcoal-700/75 py-6 rounded-2xl bg-white/70 border border-gold-300/40">
-                Belum ada ucapan yang ditampilkan. Jadilah yang pertama mengirimkan doa restu untuk kedua mempelai.
+                Memuat doa &amp; ucapan tamu...
               </p>
             </div>
           </div>
@@ -938,13 +938,20 @@
         });
       }
 
-      // 7. RSVP Form Submission & Local Wishes Wall
+      // 7. RSVP Form Submission & Public Wishes Wall
       const DEFAULT_APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyFj4pYAbyLI8QPefhqtIK9vOdfpKQTwjwH7QE9A1C3s2O3WmMoPFrDRCrESDd1kOYa/exec';
-      const STORAGE_ENDPOINT_KEY = 'andini_faris_rsvp_endpoint_v2';
-      const STORAGE_WISHES_KEY = 'andini_faris_wishes_v2';
+      const STORAGE_ENDPOINT_KEY = 'andini_faris_rsvp_endpoint_v3';
+      const STORAGE_WISHES_KEY = 'andini_faris_wishes_v3';
 
       function getAppsScriptUrl() {
         return localStorage.getItem(STORAGE_ENDPOINT_KEY) || DEFAULT_APPS_SCRIPT_URL;
+      }
+
+      function isValidWebAppUrl(url) {
+        return typeof url === 'string' &&
+          url.startsWith('https://script.google.com/macros/s/') &&
+          url.endsWith('/exec') &&
+          !url.includes('GANTI_DENGAN_ID_WEB_APP_ANDA');
       }
 
       const rsvpForm = document.getElementById('rsvp-form');
@@ -977,15 +984,6 @@
           .replace(/'/g, '&#39;');
       }
 
-      function loadWishes() {
-        try {
-          const saved = JSON.parse(localStorage.getItem(STORAGE_WISHES_KEY) || '[]');
-          renderWishes(Array.isArray(saved) ? saved : []);
-        } catch (e) {
-          renderWishes([]);
-        }
-      }
-
       function renderWishes(items) {
         if (!wishesList || !wishesCountBadge) return;
         wishesCountBadge.textContent = `${items.length} Ucapan`;
@@ -999,11 +997,13 @@
         }
 
         wishesList.innerHTML = items.map((item) => {
-          const badgeClass = item.kehadiran === 'Hadir'
+          const statusText = String(item.kehadiran || 'Hadir');
+          const isHadir = statusText.toLowerCase() === 'hadir';
+          const badgeClass = isHadir
             ? 'bg-olive-100 text-olive-600 border-olive-500/30'
             : 'bg-ivory-200 text-charcoal-700 border-gold-300/50';
-          const badgeLabel = item.kehadiran === 'Hadir'
-            ? `HADIR (${escapeHtml(item.jumlah)} ORG)`
+          const badgeLabel = isHadir
+            ? `HADIR (${escapeHtml(item.jumlah || 1)} ORG)`
             : 'TIDAK HADIR';
 
           return `
@@ -1019,6 +1019,51 @@
         }).join('');
       }
 
+      async function loadWishes() {
+        let localItems = [];
+        try {
+          const saved = JSON.parse(localStorage.getItem(STORAGE_WISHES_KEY) || '[]');
+          if (Array.isArray(saved)) localItems = saved;
+        } catch (e) {
+          localItems = [];
+        }
+
+        if (localItems.length > 0) {
+          renderWishes(localItems);
+        }
+
+        const endpoint = getAppsScriptUrl();
+        if (!isValidWebAppUrl(endpoint)) {
+          renderWishes(localItems);
+          return;
+        }
+
+        try {
+          const response = await fetch(endpoint, { method: 'GET' });
+          if (!response.ok) throw new Error('Network response was not ok');
+          const data = await response.json();
+          const rows = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : []);
+
+          if (rows.length > 0) {
+            const normalized = rows
+              .filter((r) => r && (r.nama || r.Nama))
+              .map((r) => ({
+                nama: r.nama || r.Nama || 'Tamu Undangan',
+                kehadiran: r.kehadiran || r.Kehadiran || 'Hadir',
+                jumlah: r.jumlah || r.Jumlah || r.jumlahHadir || 1,
+                ucapan: r.ucapan || r.Ucapan || r.catatan || r.Catatan || ''
+              }))
+              .reverse();
+            localStorage.setItem(STORAGE_WISHES_KEY, JSON.stringify(normalized));
+            renderWishes(normalized);
+          } else {
+            renderWishes(localItems);
+          }
+        } catch (err) {
+          renderWishes(localItems);
+        }
+      }
+
       loadWishes();
 
       if (rsvpForm) {
@@ -1031,6 +1076,16 @@
           const setuju = rsvpAgree && rsvpAgree.checked ? 'Ya' : 'Tidak';
 
           if (!nama) return;
+
+          const endpoint = getAppsScriptUrl();
+          if (!isValidWebAppUrl(endpoint)) {
+            if (rsvpFeedback) {
+              rsvpFeedback.textContent = 'Endpoint Google Apps Script belum valid (pastikan memakai URL Web App berawalan https://script.google.com/macros/s/... dan berakhiran /exec).';
+              rsvpFeedback.className = 'rounded-xl px-4 py-3 text-xs sm:text-sm font-medium text-center bg-amber-50 text-amber-800 border border-amber-300';
+              rsvpFeedback.classList.remove('hidden');
+            }
+            return;
+          }
 
           if (btnSubmitRsvp) {
             btnSubmitRsvp.disabled = true;
@@ -1049,7 +1104,6 @@
           };
 
           try {
-            const endpoint = getAppsScriptUrl();
             await fetch(endpoint, {
               method: 'POST',
               mode: 'no-cors',
@@ -1061,6 +1115,7 @@
             currentWishes.unshift({ nama, kehadiran, jumlah, ucapan, timestamp: new Date().toISOString() });
             localStorage.setItem(STORAGE_WISHES_KEY, JSON.stringify(currentWishes));
             renderWishes(currentWishes);
+            setTimeout(() => loadWishes(), 1500);
 
             if (rsvpFeedback) {
               rsvpFeedback.textContent = 'Terima kasih! Konfirmasi kehadiran dan doa restu Anda telah tercatat.';
@@ -1321,10 +1376,13 @@ Kami yang berbahagia,
       if (btnSaveEndpoint && endpointInput) {
         btnSaveEndpoint.addEventListener('click', () => {
           const val = endpointInput.value.trim();
-          if (val) {
-            localStorage.setItem(STORAGE_ENDPOINT_KEY, val);
-            showToast('Endpoint Google Sheet RSVP berhasil disimpan!');
+          if (!isValidWebAppUrl(val)) {
+            showToast('Format salah! Gunakan URL Web App: https://script.google.com/macros/s/.../exec');
+            return;
           }
+          localStorage.setItem(STORAGE_ENDPOINT_KEY, val);
+          showToast('Endpoint Google Sheet RSVP berhasil disimpan!');
+          loadWishes();
         });
       }
 
